@@ -1,4 +1,4 @@
-// Staged deterministic hero scenes for ?shot=cover|scoop|drop|touchdown. Each builds the
+// Staged deterministic hero scenes for ?shot=cover|cockpit|scoop|drop|touchdown. Each builds the
 // full world, poses the aircraft and camera, paints twice, then flags window.__shotReady.
 import { PALETTE, CAMERA, WORLD, UNITS } from './config.js';
 import { createRandom, mulberry32 } from './random.js';
@@ -107,17 +107,15 @@ function paintTwiceThenReady(renderer, scene, camera) {
   });
 }
 
-function setHud(hud, overrides) {
-  hud.update({
-    throttle: 0.75,
-    fuelFraction: 0.72,
-    hullFraction: 1,
-    ...overrides,
-  });
+function setHud(fire, readings, { cockpit = false } = {}) {
+  const hud = createHud({ cockpit });
+  hud.update({ throttle: 0.75, fuelFraction: 0.72, fireClusters: fire.clusters, ...readings });
+  return hud;
 }
 
 function aircraftHud(pos, heading, bank, pitch, clearance = pos.y - worldHeightAt(pos.x, pos.z)) {
   return {
+    aircraftPosition: pos,
     headingDeg: THREE.MathUtils.radToDeg(heading),
     altitudeFt: clearance * UNITS.M_TO_FT,
     pitchDeg: THREE.MathUtils.radToDeg(pitch),
@@ -244,6 +242,20 @@ function frameRing(scene, camera, target, radius) {
   ring.lookAt(camera.position);
   ring.children.find(child => child.isSprite).material.opacity = 0.24;
   scene.add(ring);
+  return ring.position;
+}
+
+function lockOn(camera, position, point, ringCenter, radius) {
+  camera.updateMatrixWorld();
+  const projected = ringCenter.clone().project(camera);
+  const depth = -ringCenter.clone().applyMatrix4(camera.matrixWorldInverse).z;
+  const size = radius * window.innerHeight / (depth * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) + 22;
+  return {
+    position: point,
+    distanceKm: position.distanceTo(point) / 1000,
+    screen: depth > 0 && projected.z < 1 && Math.abs(projected.x) < 0.86 && Math.abs(projected.y) < 0.82
+      ? { x: (projected.x + 1) / 2, y: (1 - projected.y) / 2, size } : undefined,
+  };
 }
 
 function dressScoopWater(water, seed) {
@@ -398,6 +410,20 @@ function dressStrip(scene, strip, seed) {
   scene.add(crowns);
 }
 
+function titleLockup() {
+  const title = document.createElement('header');
+  title.setAttribute('aria-label', 'Emberline — Aerial Firefighting');
+  title.style.cssText = `position:fixed;z-index:20;top:12%;left:4.5vw;color:#fff3d4;
+    font-family:'Segoe UI',Arial,sans-serif;text-shadow:0 3px 16px #211823bb;`;
+  title.innerHTML = `
+    <div style="width:95%;height:2px;background:linear-gradient(90deg,#ffd23f,#ffe9b225)"></div>
+    <h1 style="margin:.07em 0 .05em;font-size:clamp(42px,9.3vw,138px);font-weight:900;
+      line-height:.96;letter-spacing:-.042em">EMBERLINE</h1>
+    <div style="font-size:clamp(14px,2.45vw,32px);font-weight:800;letter-spacing:.18em">AERIAL FIREFIGHTING</div>
+    <div style="margin-top:.7em;font-size:clamp(11px,1.45vw,21px);font-weight:800;letter-spacing:.23em;color:#ffd681">SCOOP · DROP · RETURN</div>`;
+  document.body.appendChild(title);
+}
+
 function runCoverShot(seed) {
   const { renderer, scene, camera, plane, fire, planeLight } = buildWorld(seed);
   const crest = stageFire(fire, seed, 1.22, 1.7, 0.55);
@@ -410,8 +436,8 @@ function runCoverShot(seed) {
   plane.setBank(bank);
 
   frameChase(camera, pos, heading, bank, {
-    distance: 30, height: 12, shoulder: 6,
-    focus: new THREE.Vector3(crest.x - 3, crest.y + 20, crest.z + 6),
+    distance: 20, height: 8.5, shoulder: 5,
+    focus: new THREE.Vector3(crest.x - 25, crest.y + 17, crest.z + 6),
   });
   aimPlaneLight(planeLight, pos, camera);
 
@@ -420,7 +446,38 @@ function runCoverShot(seed) {
   const z = crest.z + 11;
   frameRing(scene, camera, new THREE.Vector3(x, worldHeightAt(x, z) + 19, z), 17);
 
-  setHud(createHud(), { ...aircraftHud(pos, heading, bank, pitch), airspeedKt: 108, missionText: 'SCOOP & DROP — DROP ON THE FIRE' });
+  titleLockup();
+  paintTwiceThenReady(renderer, scene, camera);
+}
+
+function runCockpitShot(seed) {
+  const { renderer, scene, camera, plane, fire, planeLight } = buildWorld(seed);
+  const crest = stageFire(fire, seed, 1.32, 1.78, 0.72);
+  const x = crest.x + crest.width * 0.28;
+  const z = crest.z + 11;
+  const point = new THREE.Vector3(x, worldHeightAt(x, z) + 37, z);
+  const pos = new THREE.Vector3(crest.x + 10, crest.y + 33, crest.z + 160);
+  const heading = Math.atan2(pos.x - point.x, pos.z - point.z);
+  const bank = 0.075;
+  const pitch = -0.06;
+  plane.group.position.copy(pos);
+  faceHeading(plane.group, heading, bank, pitch);
+  plane.setBank(bank);
+
+  // Look from the existing aircraft just above its canopy, forward over the nose.
+  camera.position.copy(plane.group.localToWorld(new THREE.Vector3(0, 1.58, -1.32)));
+  camera.up.set(0, 1, 0).applyQuaternion(plane.group.quaternion);
+  camera.lookAt(camera.position.clone().add(directionFrom(heading)).add(new THREE.Vector3(0, -0.29, 0)));
+  camera.fov = 72;
+  camera.near = 0.16;
+  camera.updateProjectionMatrix();
+  aimPlaneLight(planeLight, pos, camera);
+  const radius = 14;
+  const ringCenter = frameRing(scene, camera, point, radius);
+
+  setHud(fire, { ...aircraftHud(pos, heading, bank, pitch), airspeedKt: 105, verticalSpeedFpm: -310,
+    tankFraction: 1, tanksDelivered: 2, missionText: 'LINE UP · DROP ON FLAME',
+    target: lockOn(camera, pos, point, ringCenter, radius) }, { cockpit: true });
   paintTwiceThenReady(renderer, scene, camera);
 }
 
@@ -457,8 +514,8 @@ function runScoopShot(seed) {
     effects.update(0.13);
   }
 
-  setHud(createHud(), { ...aircraftHud(pos, heading, bank, pitch, pos.y - waterY), airspeedKt: 58, throttle: 0.55,
-    missionText: 'SCOOP & DROP (1/2) — SCOOP WATER FROM RIVER' });
+  setHud(fire, { ...aircraftHud(pos, heading, bank, pitch, pos.y - waterY), airspeedKt: 58, throttle: 0.55,
+    tankFraction: 3 / 8, tanksDelivered: 2, missionText: 'SCOOP WATER FROM RIVER' });
   paintTwiceThenReady(renderer, scene, camera);
 }
 
@@ -495,10 +552,13 @@ function runDropShot(seed) {
   }
   const x = crest.x + crest.width * 0.29;
   const z = crest.z + 8;
-  frameRing(scene, camera, new THREE.Vector3(x, crest.y + 31, z), 10);
+  const point = new THREE.Vector3(x, crest.y + 39, z);
+  const radius = 10;
+  const ringCenter = frameRing(scene, camera, point, radius);
 
-  setHud(createHud(), { ...aircraftHud(pos, heading, bank, pitch), airspeedKt: 72, throttle: 0.5,
-    missionText: 'SCOOP & DROP (2/2) — DROP ON THE FIRE' });
+  setHud(fire, { ...aircraftHud(pos, heading, bank, pitch), airspeedKt: 72, throttle: 0.5,
+    verticalSpeedFpm: -160, tankFraction: 0, tanksDelivered: 3, missionText: 'RETARDANT AWAY · CLEAR THE RIDGE',
+    target: lockOn(camera, pos, point, ringCenter, radius) });
   paintTwiceThenReady(renderer, scene, camera);
 }
 
@@ -528,13 +588,22 @@ function runTouchdownShot(seed) {
   scene.add(buildWindsock(new THREE.Vector3(sockX, worldHeightAt(sockX, sockZ), sockZ)));
   dressStrip(scene, strip, seed);
 
-  setHud(createHud(), { ...aircraftHud(pos, heading, 0, pitch), airspeedKt: 32, throttle: 0.15,
-    missionText: 'RETURN TO BASE — TOUCH DOWN ON THE STRIP' });
+  const hud = setHud(fire, { ...aircraftHud(pos, heading, 0, pitch), airspeedKt: 32, throttle: 0.15,
+    fuelFraction: 0.58, tankFraction: 0, tanksDelivered: 3, missionText: 'RETURN TO BASE · ON THE STRIP',
+    target: { position: strip } });
+  const stamp = document.createElement('div');
+  stamp.className = 'el-panel';
+  stamp.style.cssText = `position:absolute;left:19%;bottom:26px;width:min(480px,53vw);padding:11px 16px;
+    border-left:4px solid var(--amber);background:#102126d9;color:var(--mint);font-size:clamp(12px,1.85vw,24px);`;
+  stamp.innerHTML = `MISSION COMPLETE <time datetime="PT4M12S" style="float:right;color:var(--amber)">04:12</time>
+    <div style="color:#e9fff2;font-size:.62em;margin-top:4px">— 3 TANKS DELIVERED</div>`;
+  hud.root.appendChild(stamp);
   paintTwiceThenReady(renderer, scene, camera);
 }
 
 const SHOTS = {
   cover: runCoverShot,
+  cockpit: runCockpitShot,
   scoop: runScoopShot,
   drop: runDropShot,
   touchdown: runTouchdownShot,
